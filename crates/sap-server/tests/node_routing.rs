@@ -903,6 +903,170 @@ async fn active_refresh_codex_exhaustion_recovers_from_usage_endpoint() {
 }
 
 #[tokio::test]
+async fn refresh_recovers_a_claude_quota_reset_with_a_saved_cooldown() {
+    use cpa_core::exec::{ExecError, FailureScope};
+    use cpa_server::runtime::{Outcome, Selection};
+    use std::time::{Duration, SystemTime};
+
+    let app = axum::Router::new().route(
+        "/api/oauth/usage",
+        axum::routing::get(|| async {
+            axum::Json(serde_json::json!({
+                "five_hour": {"utilization": 0},
+                "seven_day": {"utilization": 0},
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let f = Fixture::with_auth(Provider::Claude, &format!("http://{address}"), true);
+    let request = f.request("external-reset", false, false, false);
+    let credential = f.pick(&request);
+    let account = f.node.threads(false)[0].account.clone().unwrap();
+    let observed_at = sap_core::Utc::now();
+    let reset_at = observed_at.timestamp() + 3600;
+
+    let store = f.rt.store();
+    let mut target = Selection::new("claude", "test");
+    target.exclude = f
+        .candidates
+        .iter()
+        .filter(|c| c.credential != credential)
+        .map(|c| c.credential.clone())
+        .collect();
+    let lease = store.select(target.clone()).unwrap();
+    let mut quota_error = ExecError::local(429, FailureScope::Credential, "rate limit");
+    quota_error.retry_after = Some(Duration::from_secs(3600));
+    lease.note("test", &Outcome::Failure(quota_error));
+    let mut unrelated = ExecError::local(429, FailureScope::Model, "short model rate limit");
+    unrelated.retry_after = Some(Duration::from_secs(30));
+    // A different model's own shorter limit can be recorded while a credential is cooling.
+    lease.note("other", &Outcome::Failure(unrelated));
+    lease.complete(Outcome::Cancelled);
+
+    f.node.on_observation(
+        &request,
+        &credential,
+        Observation::Quota {
+            observed_at: observed_at.into(),
+            signals: [
+                ("anthropic-ratelimit-unified-5h-utilization".into(), "1".into()),
+                ("anthropic-ratelimit-unified-5h-status".into(), "rejected".into()),
+                ("anthropic-ratelimit-unified-5h-reset".into(), reset_at.to_string()),
+                ("retry-after".into(), "3600".into()),
+            ]
+            .into(),
+        },
+    );
+    let view = || f.node.accounts().into_iter().find(|a| a.id == account).unwrap();
+    assert_eq!(view().state, sap_core::api::AccountState::Exhausted);
+    assert!(store.select(target.clone()).is_none());
+
+    // An older version could clear the exhaustion flag while leaving the stale cooldown.
+    f.node.on_observation(
+        &request,
+        &credential,
+        Observation::Quota {
+            observed_at: SystemTime::now(),
+            signals: [("anthropic-ratelimit-unified-status".into(), "allowed".into())].into(),
+        },
+    );
+    assert_eq!(view().state, sap_core::api::AccountState::Cooling);
+
+    f.node.reset_aware_refresh().await;
+    assert!(matches!(
+        view().state,
+        sap_core::api::AccountState::Active | sap_core::api::AccountState::Idle
+    ));
+    assert!(
+        store.select(target).is_some(),
+        "the scheduler can use the recovered credential"
+    );
+    let model_cooldowns: Vec<_> = store.cooldowns(&credential).into_iter().map(|c| c.model).collect();
+    assert_eq!(model_cooldowns, ["other"]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn claude_upgrade_refreshes_plan_and_drops_the_old_five_hour_window() {
+    let app = axum::Router::new()
+        .route(
+            "/api/oauth/profile",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({"organization": {
+                    "plan_display_name": "Ultra",
+                    "rate_limit_tier": "default_claude_max_20x",
+                }}))
+            }),
+        )
+        .route(
+            "/api/oauth/usage",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "five_hour": null,
+                    "seven_day": {"utilization": 0},
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(axum::serve(listener, app).into_future());
+    let f = Fixture::with_auth(Provider::Claude, &format!("http://{address}"), true);
+    let request = f.request("plan-upgrade", false, false, false);
+    let credential = f.pick(&request);
+    let account = f.node.threads(false)[0].account.clone().unwrap();
+    let view = || f.node.accounts().into_iter().find(|a| a.id == account).unwrap();
+    let observed_at = sap_core::Utc::now();
+    let reset_at = observed_at.timestamp() + 3600;
+    f.node.on_observation(
+        &request,
+        &credential,
+        Observation::Quota {
+            observed_at: observed_at.into(),
+            signals: [
+                ("anthropic-ratelimit-unified-5h-utilization".into(), "1".into()),
+                ("anthropic-ratelimit-unified-5h-status".into(), "rejected".into()),
+                ("anthropic-ratelimit-unified-5h-reset".into(), reset_at.to_string()),
+            ]
+            .into(),
+        },
+    );
+    assert_eq!(view().state, sap_core::api::AccountState::Exhausted);
+    assert_eq!(view().plan, None);
+
+    f.node.reset_aware_refresh().await;
+    let upgraded = view();
+    assert_eq!(upgraded.plan.as_deref(), Some("Ultra"));
+    assert_eq!(upgraded.capacity_multiplier, 20.0);
+    assert_eq!(upgraded.capacity_source, sap_core::account::CapacitySource::Plan);
+    assert_eq!(upgraded.available_at, None);
+    // Ultra has no five-hour limit, so the old window is gone rather than reset.
+    assert!(
+        upgraded
+            .windows
+            .iter()
+            .all(|w| w.kind != sap_core::quota::WindowKind::FiveHour)
+    );
+    assert!(!upgraded.stale);
+
+    f.node.on_observation(
+        &request,
+        &credential,
+        Observation::Quota {
+            observed_at: std::time::SystemTime::now(),
+            signals: [(
+                "anthropic-ratelimit-unified-rate-limit-tier".into(),
+                "default_claude_max_20x".into(),
+            )]
+            .into(),
+        },
+    );
+    assert_eq!(view().plan.as_deref(), Some("Ultra"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn manual_reset_is_listed_spent_once_and_clears_exhaustion() {
     use std::sync::{
         Mutex,

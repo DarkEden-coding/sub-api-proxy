@@ -142,6 +142,7 @@ fn append_deduplication_and_usage_sum_across_nodes() {
             account: account().id,
             node: node("ignored"),
             seq: 999,
+            absent: Vec::new(),
             windows: vec![QuotaWindow {
                 kind: WindowKind::FiveHour,
                 used_percent: 12.0,

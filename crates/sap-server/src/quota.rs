@@ -39,6 +39,7 @@ impl Node {
                 source: ObservationSource::Passive,
             },
         )
+        .map(|_| ())
     }
 
     pub(crate) fn quota_observation(
@@ -47,7 +48,7 @@ impl Node {
         request: Option<&SapRequest>,
         account: &AccountId,
         observation: Signals,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<DateTime<Utc>>> {
         let Signals {
             at,
             values: signals,
@@ -55,13 +56,18 @@ impl Node {
         } = observation;
         let local = state.accounts.entry(account.clone()).or_default();
         if local.quota_at.is_some_and(|previous| at < previous) {
-            return Ok(());
+            return Ok(None);
         }
         local.quota_at = Some(at);
         // Signal names are HTTP header names and therefore ASCII.
         let s: BTreeMap<_, _> = signals.into_iter().map(|(k, v)| (k.to_ascii_lowercase(), v)).collect();
         let get = |key: &str| s.get(key).map(String::as_str);
         let mut windows = Vec::new();
+        let absent = if get(cpa_exec::usage_probe::FIVE_HOUR_ABSENT) == Some("true") {
+            vec![WindowKind::FiveHour]
+        } else {
+            Vec::new()
+        };
         for (name, kind, minutes) in [("5h", WindowKind::FiveHour, 300), ("7d", WindowKind::Weekly, 10080)] {
             let prefix = format!("anthropic-ratelimit-unified-{name}");
             if let Some(used) = get(&format!("{prefix}-utilization"))
@@ -148,11 +154,44 @@ impl Node {
                 );
             }
         }
+        let mut recovered_reset = None;
         if get("x-codex-allowed") == Some("true") && get("x-codex-limit-reached") != Some("true")
             || get("anthropic-ratelimit-unified-status")
                 .is_some_and(|status| matches!(status, "allowed" | "allowed_warning"))
         {
             let local = state.accounts.entry(account.clone()).or_default();
+            if source == ObservationSource::Probe {
+                let recovered = |kind: &WindowKind| {
+                    absent.contains(kind) || windows.iter().any(|w| &w.kind == kind && w.used_percent < 100.0)
+                };
+                let matches_cooling = |reset: DateTime<Utc>| {
+                    // Retry-After is in whole seconds. The window reset is an absolute time.
+                    local
+                        .cooling
+                        .is_some_and(|until| (until - reset).abs() < chrono::TimeDelta::seconds(1))
+                };
+                recovered_reset = local
+                    .exhausted
+                    .flatten()
+                    .filter(|reset| *reset > at)
+                    .filter(|_| local.exhausted_window.as_ref().is_some_and(recovered));
+                if recovered_reset.is_none() && local.cooling.is_some_and(|until| until > at) {
+                    // An earlier refresh may have already cleared the exhaustion flag.
+                    // Use the saved full window to identify the cooldown it left behind.
+                    recovered_reset = self
+                        .store
+                        .quota_history(account, at - chrono::TimeDelta::days(7))?
+                        .into_iter()
+                        .filter(|q| q.node == self.config.node)
+                        .flat_map(|q| q.windows)
+                        .filter(|w| w.used_percent >= 100.0 && w.observed_at < at && recovered(&w.kind))
+                        .filter_map(|w| w.reset_at)
+                        .find(|reset| *reset > at && matches_cooling(*reset));
+                }
+                if recovered_reset.is_some_and(matches_cooling) {
+                    local.cooling = None;
+                }
+            }
             local.exhausted = None;
             local.exhausted_window = None;
             if source == ObservationSource::Probe {
@@ -176,12 +215,17 @@ impl Node {
             state.accounts.entry(account.clone()).or_default().cooling =
                 at.checked_add_signed(chrono::Duration::seconds(seconds));
         }
-        let plan = get("x-codex-plan-type")
-            .or_else(|| get("anthropic-ratelimit-unified-rate-limit-tier"))
-            .map(str::to_owned);
+        let mut plan = get("x-codex-plan-type").or_else(|| get("claude-profile-plan"));
         if let Some(mut a) = self.store.accounts()?.into_iter().find(|a| &a.id == account) {
-            if plan.is_some() {
-                a.plan = plan.clone();
+            if plan.is_none() {
+                plan = get("anthropic-ratelimit-unified-rate-limit-tier").filter(|tier| {
+                    // Ultra's profile name takes precedence over its shared Max 20x tier.
+                    !(tier.eq_ignore_ascii_case("default_claude_max_20x")
+                        && a.plan.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("ultra")))
+                });
+            }
+            if let Some(plan) = plan {
+                a.plan = Some(plan.to_owned());
             }
             // Capacity follows the plan unless overridden. This also replaces values
             // from the retired capacity learner.
@@ -198,26 +242,29 @@ impl Node {
             self.store.upsert_account(a)?;
         }
         let old = self.store.latest_windows(account)?;
-        let changed = windows.iter().any(|w| {
-            old.iter().find(|o| o.kind == w.kind).is_none_or(|o| {
-                source == ObservationSource::Probe
-                    || o.source != w.source
-                    || o.used_percent != w.used_percent
-                    || o.reset_at != w.reset_at
-                    || at.signed_duration_since(o.observed_at).num_seconds() >= 300
-            })
-        });
+        let removed = absent.iter().any(|kind| old.iter().any(|o| &o.kind == kind));
+        let changed = removed
+            || windows.iter().any(|w| {
+                old.iter().find(|o| o.kind == w.kind).is_none_or(|o| {
+                    source == ObservationSource::Probe
+                        || o.source != w.source
+                        || o.used_percent != w.used_percent
+                        || o.reset_at != w.reset_at
+                        || at.signed_duration_since(o.observed_at).num_seconds() >= 300
+                })
+            });
         if changed {
             self.store.append_quota(QuotaObservation {
                 account: account.clone(),
                 node: self.config.node.clone(),
                 seq: 0,
                 windows,
-                plan,
+                absent,
+                plan: plan.map(str::to_owned),
                 allowed: get("x-codex-allowed").and_then(|s| s.parse().ok()),
             })?;
         }
         self.persist_account(state, account)?;
-        Ok(())
+        Ok(recovered_reset)
     }
 }

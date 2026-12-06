@@ -21,10 +21,9 @@ use chrono::{DateTime, Utc};
 use cpa_core::credential::Credential;
 use serde_json::Value;
 
-use crate::usage_probe::{ProbeError, send, target};
+use crate::usage_probe::{ProbeError, claude_headers, claude_json, send, target};
 
 const CLAUDE_PROGRAM: &str = "cedar_ember";
-const CLAUDE_USER_AGENT: &str = crate::claude::profile::BASELINE.user_agent;
 const READ_TIMEOUT: Duration = Duration::from_secs(12);
 /// The bound Claude Code uses for the claim.
 const SPEND_TIMEOUT: Duration = Duration::from_secs(25);
@@ -195,13 +194,6 @@ fn join(base: &url::Url, path: &str) -> Result<url::Url, ProbeError> {
     base.join(path).map_err(|_| ProbeError::Unsupported)
 }
 
-fn claude_headers(request: wreq::RequestBuilder) -> wreq::RequestBuilder {
-    request
-        .header("anthropic-beta", "oauth-2025-04-20")
-        .header("user-agent", CLAUDE_USER_AGENT)
-        .header("content-type", "application/json")
-}
-
 fn codex_headers(request: wreq::RequestBuilder, credential: &Credential) -> wreq::RequestBuilder {
     let request = request
         .header("user-agent", crate::codex_request::USER_AGENT)
@@ -210,25 +202,6 @@ fn codex_headers(request: wreq::RequestBuilder, credential: &Credential) -> wreq
     match credential.str("account_id").filter(|s| !s.is_empty()) {
         Some(account) => request.header("chatgpt-account-id", account),
         None => request,
-    }
-}
-
-async fn claude_json(
-    client: &wreq::Client,
-    base: &str,
-    credential: &Credential,
-    path: &str,
-) -> Result<Value, ProbeError> {
-    let (base, token) = target(base, credential, true)?;
-    let url = join(&base, path)?;
-    match send(
-        claude_headers(client.get(url.as_str()).bearer_auth(token)),
-        READ_TIMEOUT,
-    )
-    .await?
-    {
-        (200..300, raw) => serde_json::from_slice(&raw).map_err(|_| ProbeError::InvalidResponse),
-        (status, _) => Err(ProbeError::Status(status)),
     }
 }
 
@@ -605,7 +578,7 @@ mod tests {
         let (headers, body) = claims.lock().unwrap().pop().unwrap();
         assert_eq!(headers["authorization"], "Bearer private-test-token");
         assert_eq!(headers["anthropic-beta"], "oauth-2025-04-20");
-        assert_eq!(headers["user-agent"], CLAUDE_USER_AGENT);
+        assert_eq!(headers["user-agent"], crate::claude::profile::BASELINE.user_agent);
         assert_eq!(
             body,
             json!({"program": "cedar_ember", "grant_id": "g1", "request_id": "req-1"})

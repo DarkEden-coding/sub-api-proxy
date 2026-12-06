@@ -90,6 +90,63 @@ pub(crate) async fn send(request: wreq::RequestBuilder, limit: Duration) -> Resu
     .map_err(|_| ProbeError::Timeout)?
 }
 
+/// Internal signal: the Claude account has no five-hour window.
+pub const FIVE_HOUR_ABSENT: &str = "claude-five-hour-absent";
+
+pub(crate) fn claude_headers(request: wreq::RequestBuilder) -> wreq::RequestBuilder {
+    request
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .header("user-agent", crate::claude::profile::BASELINE.user_agent)
+        .header("content-type", "application/json")
+}
+
+pub(crate) async fn claude_json(
+    client: &wreq::Client,
+    base: &str,
+    credential: &Credential,
+    path: &str,
+) -> Result<Value, ProbeError> {
+    let (base, token) = target(base, credential, true)?;
+    let url = base.join(path).map_err(|_| ProbeError::Unsupported)?;
+    let request = claude_headers(client.get(url.as_str()).bearer_auth(token));
+    match send(request, Duration::from_secs(12)).await? {
+        (200..300, raw) => serde_json::from_slice(&raw).map_err(|_| ProbeError::InvalidResponse),
+        (status, _) => Err(ProbeError::Status(status)),
+    }
+}
+
+pub(crate) async fn fetch_claude(
+    client: wreq::Client,
+    base: &str,
+    credential: &Credential,
+) -> Result<BTreeMap<String, String>, ProbeError> {
+    let (usage, profile) = tokio::join!(
+        fetch(client.clone(), base, credential, true),
+        claude_json(&client, base, credential, "/api/oauth/profile")
+    );
+    let mut signals = usage?;
+    if let Ok(profile) = profile {
+        let organization = &profile["organization"];
+        let display = plan_text(&organization["plan_display_name"]);
+        // Ultra can share the legacy Max 20x rate-limit tier.
+        let plan = display
+            .filter(|name| name.eq_ignore_ascii_case("ultra"))
+            .or_else(|| plan_text(&organization["rate_limit_tier"]))
+            .or(display);
+        if let Some(plan) = plan {
+            signals.insert("claude-profile-plan".into(), plan.into());
+        }
+    }
+    Ok(signals)
+}
+
+fn plan_text(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
+}
+
 pub(crate) async fn fetch(
     client: wreq::Client,
     base: &str,
@@ -120,26 +177,31 @@ fn signals(raw: &[u8], claude: bool) -> Result<BTreeMap<String, String>, ProbeEr
     let value: Value = serde_json::from_slice(raw).map_err(|_| ProbeError::InvalidResponse)?;
     let mut out = BTreeMap::new();
     if claude {
-        for (key, name) in [("five_hour", "5h"), ("seven_day", "7d")] {
-            let window = &value[key];
-            if let Some(used) = window["utilization"]
-                .as_f64()
-                .filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
-            {
+        let utilization = |window: &Value| window["utilization"].as_f64().filter(|n| (0.0..=100.0).contains(n));
+        let weekly = utilization(&value["seven_day"]);
+        // Explicit null with valid weekly usage means the plan has no five-hour limit.
+        // An idle five-hour window is an object with zero utilization instead.
+        let no_five_hour = value.get("five_hour").is_some_and(Value::is_null) && weekly.is_some();
+        if no_five_hour {
+            out.insert(FIVE_HOUR_ABSENT.into(), "true".into());
+        }
+        let five_hour = utilization(&value["five_hour"]);
+        for (key, name, used) in [("five_hour", "5h", five_hour), ("seven_day", "7d", weekly)] {
+            if let Some(used) = used {
                 let prefix = format!("anthropic-ratelimit-unified-{name}");
                 out.insert(format!("{prefix}-utilization"), (used / 100.0).to_string());
                 out.insert(
                     format!("{prefix}-status"),
                     if used >= 100.0 { "rejected" } else { "allowed" }.into(),
                 );
-                if let Some(reset) = window["resets_at"].as_str() {
+                if let Some(reset) = value[key]["resets_at"].as_str() {
                     out.insert(format!("{prefix}-reset"), reset.into());
                 }
             }
         }
         if out.values().any(|v| v == "rejected") {
             out.insert("anthropic-ratelimit-unified-status".into(), "rejected".into());
-        } else if out.contains_key("anthropic-ratelimit-unified-5h-utilization")
+        } else if (no_five_hour || out.contains_key("anthropic-ratelimit-unified-5h-utilization"))
             && out.contains_key("anthropic-ratelimit-unified-7d-utilization")
         {
             out.insert("anthropic-ratelimit-unified-status".into(), "allowed".into());
@@ -276,6 +338,10 @@ mod tests {
     fn usage_probe_partial_claude_response_does_not_clear_unseen_exhaustion() {
         let result = signals(br#"{"five_hour":{"utilization":5}}"#, true).unwrap();
         assert!(!result.contains_key("anthropic-ratelimit-unified-status"));
+        let result = signals(br#"{"seven_day":{"utilization":0}}"#, true).unwrap();
+        assert!(!result.contains_key("anthropic-ratelimit-unified-5h-utilization"));
+        assert!(!result.contains_key("anthropic-ratelimit-unified-status"));
+        assert!(!result.contains_key(FIVE_HOUR_ABSENT));
         assert_eq!(
             signals(br#"{"rate_limit":{"allowed":true}}"#, false),
             Err(ProbeError::InvalidResponse)
@@ -283,6 +349,30 @@ mod tests {
         assert_eq!(
             signals(br#"{"five_hour":{"utilization":101}}"#, true),
             Err(ProbeError::InvalidResponse)
+        );
+    }
+
+    #[test]
+    fn usage_probe_claude_null_five_hour_means_no_five_hour_limit() {
+        let result = signals(br#"{"five_hour":null,"seven_day":{"utilization":33}}"#, true).unwrap();
+        assert_eq!(result.get(FIVE_HOUR_ABSENT).map(String::as_str), Some("true"));
+        assert!(!result.contains_key("anthropic-ratelimit-unified-5h-utilization"));
+        assert_eq!(
+            result.get("anthropic-ratelimit-unified-status").map(String::as_str),
+            Some("allowed")
+        );
+        // An idle five-hour window is still a window.
+        let result = signals(
+            br#"{"five_hour":{"utilization":0,"resets_at":null},"seven_day":{"utilization":33}}"#,
+            true,
+        )
+        .unwrap();
+        assert!(!result.contains_key(FIVE_HOUR_ABSENT));
+        assert_eq!(
+            result
+                .get("anthropic-ratelimit-unified-5h-utilization")
+                .map(String::as_str),
+            Some("0")
         );
     }
 }

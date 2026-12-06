@@ -204,11 +204,8 @@ impl ClaudeExecutor {
         credential: &Credential,
         cfg: &Config,
     ) -> Result<std::collections::BTreeMap<String, String>, crate::usage_probe::ProbeError> {
-        let proxy = crate::proxy::Proxy::effective(credential, cfg);
-        let client = self
-            .native_client(&proxy, None)
-            .map_err(|_| crate::usage_probe::ProbeError::Transport)?;
-        crate::usage_probe::fetch(client, &self.base_url, credential, true).await
+        let client = self.account_client(credential, cfg)?;
+        crate::usage_probe::fetch_claude(client, &self.base_url, credential).await
     }
 
     fn account_client(

@@ -160,6 +160,7 @@ impl Node {
         account: &AccountId,
         credential: &Credential,
     ) {
+        let started = Utc::now();
         let (usage, resets) = match credential.provider.as_str() {
             "claude" => tokio::join!(
                 rt.executors.claude.probe_usage(credential, config),
@@ -173,19 +174,27 @@ impl Node {
         };
         let at = Utc::now();
         let error = match usage {
-            Ok(signals) => self
-                .quota_observation(
+            Ok(signals) => {
+                let result = self.quota_observation(
                     &mut self.lock(),
                     None,
                     account,
                     crate::quota::Signals {
-                        at,
+                        at: started,
                         values: signals,
                         source: sap_core::quota::ObservationSource::Probe,
                     },
-                )
-                .err()
-                .map(|_| "Quota persistence failed".to_owned()),
+                );
+                match result {
+                    Ok(reset) => {
+                        if let Some(reset) = reset {
+                            rt.store().recover_quota(&credential.id, reset.into(), started.into());
+                        }
+                        None
+                    }
+                    Err(_) => Some("Quota persistence failed".to_owned()),
+                }
+            }
             Err(error) => Some(error.to_string()),
         };
         self.record_poll(account, at, error);

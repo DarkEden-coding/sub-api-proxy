@@ -134,11 +134,9 @@ pub(crate) fn score(
                 input.now.signed_duration_since(w.observed_at).num_seconds()
                     > cfg.stale_after_secs.min(i64::MAX as u64) as i64
             };
-            // ponytail: sap-core has no required-window list. Expect the two
-            // shared provider windows until the contract makes this configurable.
-            let stale = ![WindowKind::FiveHour, WindowKind::Weekly]
-                .iter()
-                .all(|kind| runtime.windows.iter().any(|w| &w.kind == kind))
+            // Only the weekly window is required: some plans, such as Claude Ultra, have
+            // no five-hour window at all.
+            let stale = !runtime.windows.iter().any(|w| w.kind == WindowKind::Weekly)
                 || runtime
                     .windows
                     .iter()

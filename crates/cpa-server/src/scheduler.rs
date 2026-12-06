@@ -1984,6 +1984,33 @@ impl Scheduler {
         models
     }
 
+    pub(crate) fn recover_quota(&mut self, id: &str, reset: SystemTime, probe_started: SystemTime) -> bool {
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let matching_reset = |state: &Cooldown| {
+            let deadline = state.trust.stated.unwrap_or(state.deadline);
+            // The provider's relative retry time can differ from the quota window's
+            // absolute reset by a few seconds due to rounding and request latency.
+            wall.checked_add(deadline.saturating_duration_since(now))
+                .is_some_and(|end| {
+                    end.duration_since(reset)
+                        .or_else(|_| reset.duration_since(end))
+                        .is_ok_and(|difference| difference < Duration::from_secs(5))
+                })
+        };
+        let before = self.cooldowns.len();
+        self.cooldowns.retain(|(cid, _), state| {
+            !(cid == id
+                && state.status == 429
+                && state.since <= probe_started
+                && state
+                    .quota_kind
+                    .is_some_and(|kind| matches!(kind.reason, "quota" | "credential_quota"))
+                && matching_reset(state))
+        });
+        before != self.cooldowns.len()
+    }
+
     /// The unauthorized part of Go `BindCodexSIWC`: the 401 cooldowns of one
     /// credential are dropped, except that a quota block still live under one stays, as
     /// a quota cooldown again with its quota reason (Go clears only `LastError` and keeps

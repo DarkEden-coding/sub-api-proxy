@@ -227,17 +227,24 @@ impl Store {
     pub fn latest_windows(&self, account: &AccountId) -> Result<Vec<QuotaWindow>> {
         let observations = self.quota_history(account, DateTime::<Utc>::MIN_UTC)?;
         // Timestamp, then origin/sequence, gives the same tie break on every node.
-        let mut latest: BTreeMap<String, (DateTime<Utc>, NodeId, u64, QuotaWindow)> = BTreeMap::new();
+        // `None` marks a kind the account no longer has.
+        let mut latest: BTreeMap<String, (DateTime<Utc>, NodeId, u64, Option<QuotaWindow>)> = BTreeMap::new();
         for q in observations {
-            for window in q.windows {
-                let key = serde_json::to_string(&window.kind)?;
-                let rank = (window.observed_at, q.node.clone(), q.seq);
+            // An observation's windows share one timestamp; absences take it too.
+            let Some(at) = q.windows.first().map(|w| w.observed_at) else {
+                continue;
+            };
+            let absent = q.absent.into_iter().map(|kind| (kind, at, None));
+            let present = q.windows.into_iter().map(|w| (w.kind.clone(), w.observed_at, Some(w)));
+            for (kind, observed_at, window) in present.chain(absent) {
+                let key = serde_json::to_string(&kind)?;
+                let rank = (observed_at, q.node.clone(), q.seq);
                 if latest.get(&key).is_none_or(|old| rank > (old.0, old.1.clone(), old.2)) {
                     latest.insert(key, (rank.0, rank.1, rank.2, window));
                 }
             }
         }
-        Ok(latest.into_values().map(|v| v.3).collect())
+        Ok(latest.into_values().filter_map(|v| v.3).collect())
     }
     pub fn add_usage(&self, account: &AccountId, bucket_start: DateTime<Utc>, deltas: ThreadUsage) -> Result<()> {
         self.transaction(|tx| {

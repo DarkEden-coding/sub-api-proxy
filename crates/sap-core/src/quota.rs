@@ -45,6 +45,10 @@ pub struct QuotaObservation {
     pub node: NodeId,
     pub seq: u64,
     pub windows: Vec<QuotaWindow>,
+    /// Window kinds the provider says this account does not have, such as a Claude plan
+    /// without a five-hour limit. Each one replaces any older window of that kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub absent: Vec<WindowKind>,
     /// Plan name if this observation carried one (Codex `plan_type`, Claude rate tier).
     pub plan: Option<String>,
     /// Upstream says the account can be used now (Codex `rate_limits.allowed`).

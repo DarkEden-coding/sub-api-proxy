@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::task::{Context, Poll, ready};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use cpa_common::gostr::GoStr;
@@ -2379,6 +2379,18 @@ impl CredentialStore {
             self.persist_cooldowns();
         }
         models
+    }
+
+    /// A usage probe observed recovery from an account quota window before its reset time.
+    pub fn recover_quota(&self, id: &str, reset: SystemTime, probe_started: SystemTime) {
+        let cleared = self
+            .scheduler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .recover_quota(id, reset, probe_started);
+        if cleared {
+            self.persist_cooldowns();
+        }
     }
 
     /// The recovery Go runs after a token refresh and after `BindCodexSIWC` saves a
