@@ -3,7 +3,7 @@
   import type { ForecastPoint, UsageForecast } from "../api/types.ts";
   import ForecastChart from "../components/ForecastChart.svelte";
   import { outlook, weeklyWaste } from "../model/forecast.ts";
-  import { compact, weekdayTime, when, windowName } from "../model/format.ts";
+  import { compact, remaining, weekdayTime, when, windowName } from "../model/format.ts";
   import { planName } from "../model/plans.ts";
   import { store } from "../store.svelte.ts";
 
@@ -36,6 +36,8 @@
   const pct = (v: number) => `${Math.round(v)}%`;
   // Five-hour windows restart all week; past a day their projection is noise.
   const nextDay = (points: ForecastPoint[]) => points.filter((p) => Date.parse(p.t) <= now + 24 * 3_600_000);
+  // Charts show what is left, like the account rows: it drains toward 0 and refills at a reset.
+  const left = (points: ForecastPoint[]) => points.map((p) => ({ t: p.t, value: remaining(p.value) }));
 </script>
 
 <div class="page">
@@ -104,16 +106,16 @@
             {/if}
           </dl>
           <ForecastChart
-            label="{account!.label}: used percent over the last three days and the next week"
+            label="{account!.label}: percent left over the last three days and the next week"
             lines={[
-              ...(weekly ? [{ label: "weekly", color: WEEKLY, history: weekly.history, forecast: weekly.points }] : []),
-              ...(five ? [{ label: "5-hour", color: FIVE_HOUR, history: five.history, forecast: nextDay(five.points) }] : []),
+              ...(weekly ? [{ label: "weekly left", color: WEEKLY, history: left(weekly.history), forecast: left(weekly.points) }] : []),
+              ...(five ? [{ label: "5-hour left", color: FIVE_HOUR, history: left(five.history), forecast: left(nextDay(five.points)) }] : []),
             ]}
             {start} {end} {now} yMax={100} format={pct}
           />
           <div class="legend">
-            {#if weekly}<span style:color={WEEKLY}>weekly</span>{/if}
-            {#if five}<span style:color={FIVE_HOUR}>5-hour</span>{/if}
+            {#if weekly}<span style:color={WEEKLY}>weekly left</span>{/if}
+            {#if five}<span style:color={FIVE_HOUR}>5-hour left</span>{/if}
             <span class="faint dashed">projected</span>
           </div>
         </section>
