@@ -1,6 +1,6 @@
 import type {
   AccountHistory, AccountPatch, AccountView, ApiError, AssignRequest, Conflict, EventView,
-  FlowSnapshot, LoginRequest, LoginStart, NodeView, ResetResult, ResolveRequest, ThreadView, UsageHistory,
+  FlowSnapshot, LoginRequest, LoginStart, NodeView, ResetResult, ResolveRequest, ThreadView, UsageForecast, UsageHistory,
 } from "./types.ts";
 import { parseSse } from "../model/sse.ts";
 
@@ -111,6 +111,7 @@ export const http = {
   conflicts: () => request<Conflict[]>("GET", "/conflicts"),
   resolveConflict: (id: string, req: ResolveRequest) => request<Conflict>("POST", `/conflicts/${enc(id)}/resolve`, req),
   events: (limit: number) => request<EventView[]>("GET", `/events?limit=${limit}`),
+  forecast: () => request<UsageForecast>("GET", "/forecast"),
   // Served by the proxy's management API, not the /sap/api routes.
   usage: (days: number) =>
     request<UsageHistory>("GET", `/observability/usage/history?days=${days}`, undefined, "/v8/management"),

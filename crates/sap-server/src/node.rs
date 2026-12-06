@@ -60,6 +60,7 @@ pub struct Node {
     pub(crate) sync_routes: axum::Router,
     /// The management API and dashboard, built once management is attached.
     pub(crate) api_routes: std::sync::OnceLock<axum::Router>,
+    pub(crate) forecast: Mutex<crate::forecast::Cache>,
 }
 impl Node {
     /// Attach the existing management instance and its loopback-only password.
@@ -237,6 +238,7 @@ pub fn install(rt: &Arc<Runtime>, path: &std::path::Path) -> anyhow::Result<Arc<
     let sync = sap_core::sync::ChangeLog::cursor(&*store).unwrap_or_default();
     let node = Arc::new_cyclic(|weak| Node {
         self_weak: weak.clone(),
+        forecast: Mutex::default(),
         refresh: Mutex::default(),
         resets: Mutex::default(),
         config,

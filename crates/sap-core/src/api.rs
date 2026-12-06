@@ -17,6 +17,7 @@
 //! | `GET /sap/api/conflicts` | | `Vec<Conflict>` |
 //! | `POST /sap/api/conflicts/{id}/resolve` | [`ResolveRequest`] | `Conflict` |
 //! | `GET /sap/api/events?limit=N` | | `Vec<EventView>` |
+//! | `GET /sap/api/forecast` | | [`UsageForecast`] |
 //!
 //! Every route requires `Authorization: Bearer <management key>`. Errors are
 //! [`ApiError`] with a 4xx or 5xx status.
@@ -314,6 +315,62 @@ pub struct HistoryPoint {
     pub t: DateTime<Utc>,
     pub five_hour_used_percent: Option<f64>,
     pub weekly_used_percent: Option<f64>,
+}
+
+/// Projected use of every account. Pool demand is forecast first, split between
+/// accounts by their share of traffic, and converted to each window's percent; a
+/// window without enough history to convert is projected from its own pace.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageForecast {
+    pub now: DateTime<Utc>,
+    pub horizon_hours: u32,
+    /// Pool demand per hour in token units (output tokens count 5, cache writes 1.25,
+    /// cache reads 0.05, other input 1, per million), recent then forecast.
+    pub demand_history: Vec<ForecastPoint>,
+    pub demand: Vec<ForecastPoint>,
+    /// When every account is projected to be blocked, if within the horizon.
+    pub unserved_from: Option<DateTime<Utc>>,
+    pub accounts: Vec<AccountForecast>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ForecastPoint {
+    pub t: DateTime<Utc>,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountForecast {
+    pub account: AccountId,
+    /// The account's share of pool demand now and over the last day or so (0 to 1).
+    pub share_now: f64,
+    pub share_typical: f64,
+    pub windows: Vec<WindowForecast>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowForecast {
+    pub kind: WindowKind,
+    pub used_percent: f64,
+    pub reset_at: Option<DateTime<Utc>>,
+    /// Projected use just before `reset_at`, when it falls within the horizon.
+    pub used_at_reset: Option<f64>,
+    /// When the window is projected to reach 100 percent.
+    pub full_at: Option<DateTime<Utc>>,
+    /// Readings over the last three days, hourly.
+    pub history: Vec<ForecastPoint>,
+    /// Projected use, hourly from now.
+    pub points: Vec<ForecastPoint>,
+    pub source: ForecastSource,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForecastSource {
+    /// From the account's share of pool demand.
+    Pool,
+    /// From the window's own recent pace.
+    Own,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

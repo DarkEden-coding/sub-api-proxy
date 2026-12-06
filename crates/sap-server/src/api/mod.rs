@@ -30,6 +30,7 @@ pub fn router(control: Arc<dyn Control>, auth: ManagementAuth) -> Router {
         .route("/sap/api/conflicts", get(routes::conflicts))
         .route("/sap/api/conflicts/{id}/resolve", post(routes::resolve))
         .route("/sap/api/events", get(routes::events))
+        .route("/sap/api/forecast", get(routes::forecast))
         .route("/sap/api", any(routes::not_found))
         .route("/sap/api/{*path}", any(routes::not_found));
     let base = sap_core::reset_aware::BASE_PATH;

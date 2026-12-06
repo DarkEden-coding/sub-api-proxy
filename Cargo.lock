@@ -3553,6 +3553,7 @@ dependencies = [
  "futures-util",
  "http",
  "sap-core",
+ "sap-forecast",
  "sap-routing",
  "sap-store",
  "sap-sync",

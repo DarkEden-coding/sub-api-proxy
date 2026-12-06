@@ -124,6 +124,16 @@ pub(super) async fn resolve(
 pub(super) async fn events(State(c): Node, query: Params<Limit>) -> Result<Json<Vec<EventView>>, Error> {
     Ok(Json(c.events(params(query)?.limit)))
 }
+pub(super) async fn forecast(State(c): Node) -> Result<Json<UsageForecast>, Error> {
+    // Reads the store and runs the model at most every two minutes; keep it off the
+    // async workers.
+    let c = c.clone();
+    Ok(Json(
+        tokio::task::spawn_blocking(move || c.forecast())
+            .await
+            .map_err(|_| ControlError::internal("Forecast failed"))??,
+    ))
+}
 pub(super) async fn status(State(c): Node) -> Json<sap_core::reset_aware::StatusResponse> {
     Json(c.reset_aware_status())
 }

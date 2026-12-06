@@ -316,6 +316,9 @@ impl Control for Node {
     fn events(&self, limit: usize) -> Vec<EventView> {
         self.store.events(limit.min(1000)).unwrap_or_default()
     }
+    fn forecast(&self) -> ControlResult<sap_core::api::UsageForecast> {
+        self.usage_forecast().map_err(internal)
+    }
     fn reset_aware_status(&self) -> ra::StatusResponse {
         self.visualizer_status()
     }

@@ -18,5 +18,5 @@ pub mod model;
 pub mod pool;
 
 pub use history::{AccountHistory, from_hours, to_hours};
-pub use model::{Forecaster, Params, WindowPath};
+pub use model::{Forecaster, Params, STEP_HOURS, WindowPath};
 pub use pool::{PoolForecast, PoolModel, PoolParams, Usage, UsageGrid};

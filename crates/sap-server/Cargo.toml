@@ -17,6 +17,7 @@ cpa-server.workspace = true
 futures-util.workspace = true
 http.workspace = true
 sap-core = { path = "../sap-core" }
+sap-forecast = { path = "../sap-forecast" }
 sap-routing = { path = "../sap-routing" }
 sap-store = { path = "../sap-store" }
 sap-sync = { path = "../sap-sync" }

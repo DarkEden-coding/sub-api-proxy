@@ -219,6 +219,46 @@ export interface HistoryPoint {
   weekly_used_percent: number | null;
 }
 
+/** `GET /sap/api/forecast`: projected use of every account over the next week. */
+export interface UsageForecast {
+  now: Timestamp;
+  horizon_hours: number;
+  /** Pool demand per hour in token units (output 5, cache write 1.25, cache read 0.05, input 1, per million). */
+  demand_history: ForecastPoint[];
+  demand: ForecastPoint[];
+  /** When every account is projected to be blocked, if within the horizon. */
+  unserved_from: Timestamp | null;
+  accounts: AccountForecast[];
+}
+
+export interface ForecastPoint {
+  t: Timestamp;
+  value: number;
+}
+
+export interface AccountForecast {
+  account: AccountId;
+  /** Share of pool demand now and over the last day or so, 0 to 1. */
+  share_now: number;
+  share_typical: number;
+  windows: WindowForecast[];
+}
+
+export interface WindowForecast {
+  kind: WindowKind;
+  used_percent: number;
+  reset_at: Timestamp | null;
+  /** Projected use just before `reset_at`, when it falls within the horizon. */
+  used_at_reset: number | null;
+  full_at: Timestamp | null;
+  /** Readings over the last three days, hourly. */
+  history: ForecastPoint[];
+  /** Projected use, hourly from now. */
+  points: ForecastPoint[];
+  /** `pool`: from the account's share of pool demand; `own`: from the window's own pace. */
+  source: "pool" | "own";
+}
+
 export interface AssignRequest {
   account: AccountId;
 }

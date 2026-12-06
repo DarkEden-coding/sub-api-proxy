@@ -6,6 +6,7 @@
   import AccountsPage from "./pages/AccountsPage.svelte";
   import EventsPage from "./pages/EventsPage.svelte";
   import FlowPage from "./pages/FlowPage.svelte";
+  import ForecastPage from "./pages/ForecastPage.svelte";
   import NodesPage from "./pages/NodesPage.svelte";
   import SettingsPage from "./pages/SettingsPage.svelte";
   import ThreadsPage from "./pages/ThreadsPage.svelte";
@@ -28,6 +29,7 @@
     {:else if store.page === "threads"}<ThreadsPage />
     {:else if store.page === "nodes"}<NodesPage />
     {:else if store.page === "events"}<EventsPage />
+    {:else if store.page === "forecast"}<ForecastPage />
     {/if}
   {/if}
   {#if store.page === "usage"}<UsagePage />{/if}

@@ -9,6 +9,7 @@ pub mod control;
 mod accounts;
 pub mod api;
 pub mod config;
+mod forecast;
 mod hooks;
 mod login;
 mod node;

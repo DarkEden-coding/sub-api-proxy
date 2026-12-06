@@ -1,6 +1,7 @@
 // Demo backend: serves the sap-core sample and applies actions to a local copy.
 import type {
-  AccountHistory, AccountPatch, AccountView, Conflict, EventView, FlowSnapshot, ThreadView, UsageHistory, UsageSpeed,
+  AccountHistory, AccountPatch, AccountView, Conflict, EventView, FlowSnapshot, ForecastPoint, ThreadView, UsageForecast,
+  UsageHistory, UsageSpeed, WindowForecast,
 } from "./types.ts";
 import type { Backend, StreamHandlers } from "./http.ts";
 
@@ -108,7 +109,43 @@ export const demo: Backend = {
     const s = await load();
     return { ...usageSample(days, s.now), speed: speedSample(s.accounts) };
   },
+  forecast: async () => forecastSample(await load()),
 };
+
+/** Each window keeps rising at a steady pace from its current reading, through its reset. */
+function forecastSample(s: FlowSnapshot): UsageForecast {
+  const now = Date.parse(s.now);
+  const hour = 3_600_000;
+  const iso = (t: number) => new Date(t).toISOString();
+  const daily = (h: number) => 0.6 + 0.4 * Math.sin(((h % 24) / 24) * 2 * Math.PI) ** 2;
+  const series = (from: number, to: number, f: (h: number) => number): ForecastPoint[] =>
+    Array.from({ length: to - from + 1 }, (_, i) => ({ t: iso(now + (from + i) * hour), value: f(from + i) }));
+  const accounts = s.accounts.map((a, i) => {
+    const share = 1 / s.accounts.length;
+    const windows = a.windows.map((w): WindowForecast => {
+      const pace = w.kind === "five_hour" ? 4 : 0.4 + 0.1 * i;
+      const length = w.kind === "five_hour" ? 5 : 168;
+      const reset = w.reset_at ? Date.parse(w.reset_at) : null;
+      const value = (h: number) => {
+        if (reset === null || now + h * hour < reset) return Math.min(100, Math.max(0, w.used_percent + pace * h));
+        const since = ((now + h * hour - reset) / hour) % length;
+        return Math.min(100, pace * since);
+      };
+      const points = series(0, 168, value);
+      const before = reset !== null && reset <= now + 168 * hour ? value((reset - now) / hour - 0.01) : null;
+      return {
+        kind: w.kind, used_percent: w.used_percent, reset_at: w.reset_at, used_at_reset: before,
+        full_at: points.find((p) => p.value >= 100)?.t ?? null,
+        history: series(-72, 0, (h) => Math.max(0, w.used_percent + pace * h)), points, source: "pool",
+      };
+    });
+    return { account: a.id, share_now: share, share_typical: share, windows };
+  });
+  return {
+    now: s.now, horizon_hours: 168, unserved_from: null, accounts,
+    demand_history: series(-72, -1, (h) => 3 * daily(h)), demand: series(0, 168, (h) => 2.6 * daily(h)),
+  };
+}
 
 /** A small, plausible history so the Usage tab can be seen in `?demo=1`. */
 function usageSample(days: number, now: string): UsageHistory {

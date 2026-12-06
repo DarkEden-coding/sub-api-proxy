@@ -9,7 +9,7 @@ use std::pin::Pin;
 
 use sap_core::api::{
     AccountHistory, AccountPatch, AccountView, ApiError, EventView, FlowSnapshot, LoginRequest, LoginStart, NodeView,
-    ResetResult, ThreadView,
+    ResetResult, ThreadView, UsageForecast,
 };
 use sap_core::ids::{AccountId, NodeId, ThreadKey};
 use sap_core::reset_aware::{HistoryResponse, RequestsResponse, StatusResponse};
@@ -111,6 +111,8 @@ pub trait Control: Send + Sync + 'static {
     fn conflicts(&self) -> Vec<Conflict>;
     fn resolve_conflict(&self, id: &str, keep: &NodeId) -> ControlResult<Conflict>;
     fn events(&self, limit: usize) -> Vec<EventView>;
+    /// Projected use of every account (`sap_core::api::UsageForecast`).
+    fn forecast(&self) -> ControlResult<UsageForecast>;
 
     /// The macOS visualizer's routes (`sap_core::reset_aware`).
     fn reset_aware_status(&self) -> StatusResponse;

@@ -18,7 +18,8 @@ use crate::history::{AccountHistory, WindowHistory};
 /// How far back the rate and the profile look.
 pub(crate) const LOOKBACK_HOURS: usize = 14 * 24;
 /// Simulation step.
-pub(crate) const STEP_HOURS: f64 = 0.25;
+/// Spacing of projected points.
+pub const STEP_HOURS: f64 = 0.25;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Params {

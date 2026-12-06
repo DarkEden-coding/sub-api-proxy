@@ -109,6 +109,17 @@ impl Control for Fake {
         self.called(format!("events:{limit}"));
         self.view.events.iter().take(limit).cloned().collect()
     }
+    fn forecast(&self) -> ControlResult<UsageForecast> {
+        self.called("forecast".into());
+        Ok(UsageForecast {
+            now: self.view.now,
+            horizon_hours: 168,
+            demand_history: vec![],
+            demand: vec![],
+            unserved_from: None,
+            accounts: vec![],
+        })
+    }
     fn reset_aware_status(&self) -> StatusResponse {
         serde_json::from_value(json!({"now":self.view.now,"polling":false,"settings":{"strategy":"thread-affinity","active":true,"drain_window_seconds":0,"drain_floor_percent":0,"protect_after_seconds":0,"protect_used_percent":0,"five_hour_guard_percent":0,"reset_weight_exponent":0},"accounts":[]})).unwrap()
     }
@@ -206,6 +217,12 @@ async fn api_routes_follow_control_shapes_and_arguments() {
             "/sap/api/events?limit=1".into(),
             json!(null),
             json!(fake.events(1)),
+        ),
+        (
+            "GET",
+            "/sap/api/forecast".into(),
+            json!(null),
+            json!(fake.forecast().unwrap()),
         ),
         (
             "GET",
