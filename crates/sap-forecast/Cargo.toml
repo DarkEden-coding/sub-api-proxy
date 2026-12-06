@@ -1,0 +1,16 @@
+[package]
+name = "sap-forecast"
+description = "Sub-Api-Proxy usage forecasting: projects each account's quota windows from its observation history"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sap-core = { path = "../sap-core" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+serde.workspace = true
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde_json.workspace = true
