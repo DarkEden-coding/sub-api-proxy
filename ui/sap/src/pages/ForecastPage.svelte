@@ -3,7 +3,7 @@
   import type { ForecastPoint, UsageForecast } from "../api/types.ts";
   import ForecastChart from "../components/ForecastChart.svelte";
   import { outlook, weeklyWaste } from "../model/forecast.ts";
-  import { compact, when, windowName } from "../model/format.ts";
+  import { compact, weekdayTime, when, windowName } from "../model/format.ts";
   import { planName } from "../model/plans.ts";
   import { store } from "../store.svelte.ts";
 
@@ -98,6 +98,10 @@
               <dt>{windowName(w.kind)}</dt>
               <dd>{pct(w.used_percent)} now · {outlook(w, data.now)}{w.source === "own" ? " (own pace)" : ""}</dd>
             {/each}
+            {#if forecast.drain_from}
+              <dt>drain</dt>
+              <dd>{Date.parse(forecast.drain_from) <= now ? "taking every new thread until its weekly reset" : `takes every new thread from ${weekdayTime(forecast.drain_from)}`}</dd>
+            {/if}
           </dl>
           <ForecastChart
             label="{account!.label}: used percent over the last three days and the next week"

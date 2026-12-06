@@ -61,6 +61,8 @@ pub struct Node {
     /// The management API and dashboard, built once management is attached.
     pub(crate) api_routes: std::sync::OnceLock<axum::Router>,
     pub(crate) forecast: Mutex<crate::forecast::Cache>,
+    /// Forecast drain hours per account, for routing; refreshed with the forecast.
+    pub(crate) drain_hours: Mutex<std::collections::HashMap<AccountId, f64>>,
 }
 impl Node {
     /// Attach the existing management instance and its loopback-only password.
@@ -122,6 +124,11 @@ impl Node {
         let active = state
             .registry
             .active(now, Duration::from_secs(self.config.idle_window_secs));
+        let drain = self
+            .drain_hours
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let accounts = self
             .store
             .accounts()?
@@ -144,6 +151,7 @@ impl Node {
                     cooling_until: local.and_then(|a| a.cooling).filter(|t| *t > now),
                     revoked: local.is_some_and(|a| a.revoked),
                     credential_usable: available.contains(&account.id),
+                    drain_hours: drain.get(&account.id).copied(),
                     account,
                 })
             })
@@ -239,6 +247,7 @@ pub fn install(rt: &Arc<Runtime>, path: &std::path::Path) -> anyhow::Result<Arc<
     let node = Arc::new_cyclic(|weak| Node {
         self_weak: weak.clone(),
         forecast: Mutex::default(),
+        drain_hours: Mutex::default(),
         refresh: Mutex::default(),
         resets: Mutex::default(),
         config,
@@ -277,6 +286,7 @@ pub fn install(rt: &Arc<Runtime>, path: &std::path::Path) -> anyhow::Result<Arc<
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         let mut compact_at = std::time::Instant::now() + Duration::from_secs(60);
+        let mut forecast_at = std::time::Instant::now() + Duration::from_secs(30);
         let mut rss_at = std::time::Instant::now() + Duration::from_secs(1);
         loop {
             tokio::select! { _ = interval.tick() => {}, _ = wake.notified() => {} }
@@ -298,6 +308,17 @@ pub fn install(rt: &Arc<Runtime>, path: &std::path::Path) -> anyhow::Result<Arc<
                     tracing::warn!("SAP store compaction failed");
                 }
                 compact_at = std::time::Instant::now() + Duration::from_secs(60);
+            }
+            if std::time::Instant::now() >= forecast_at {
+                // Refreshes the drain hours routing reads. Reads the store and runs
+                // the model, so it runs off the async workers and is not awaited.
+                let forecaster = node.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Err(e) = forecaster.usage_forecast() {
+                        tracing::warn!("SAP usage forecast failed: {e:#}");
+                    }
+                });
+                forecast_at = std::time::Instant::now() + Duration::from_secs(300);
             }
             if let Ok(cursor) = sap_core::sync::ChangeLog::cursor(&*node.store) {
                 node.lock().sync = cursor;

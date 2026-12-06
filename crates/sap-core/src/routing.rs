@@ -187,7 +187,8 @@ pub struct RoutingConfig {
     /// Lower bound for time-to-reset in the urgency term, in seconds.
     pub reset_floor_secs: u64,
     /// An account this close to its weekly reset, with allowance left, takes every
-    /// new thread (the earliest reset first) so the allowance is not wasted.
+    /// new thread (the earliest reset first) so the allowance is not wasted. An
+    /// account's forecast `drain_hours` widens its window when longer.
     pub drain_window_secs: u64,
     /// Above this five-hour usage percentage, an account's share of new threads falls
     /// linearly, reaching zero at 100 percent.

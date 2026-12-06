@@ -49,6 +49,7 @@ fn account(name: &str) -> AccountRuntime {
         cooling_until: None,
         credential_usable: true,
         revoked: false,
+        drain_hours: None,
     }
 }
 fn assignment(name: &str) -> Assignment {
@@ -444,6 +445,23 @@ fn account_near_weekly_reset_drains_until_its_five_hour_window_fills() {
     assert_eq!(weights(&policy(), &request), vec![100.0, 0.0]);
     // A draining account with nothing left does not drain.
     weekly(&mut request.accounts[0], 100.0, 20 * HOUR);
+    assert_eq!(weights(&policy(), &request), vec![0.0, 100.0]);
+}
+
+#[test]
+fn forecast_widens_the_drain_window_but_never_narrows_it() {
+    let mut request = input(RoutingEvent::NewThread);
+    request.accounts[0].account.plan = Some("default_claude_max_20x".into());
+    request.accounts[1].account.plan = Some("default_claude_ultra".into());
+    weekly(&mut request.accounts[1], 40.0, 60 * HOUR);
+    // Sixty hours out, past the 36-hour window: Ultra is still held back.
+    assert!(weights(&policy(), &request)[1] < 15.0);
+    // The forecast says it needs 72 hours of all new threads to use the rest.
+    request.accounts[1].drain_hours = Some(72.0);
+    assert_eq!(weights(&policy(), &request), vec![0.0, 100.0]);
+    // A short forecast keeps the configured window.
+    request.accounts[1].drain_hours = Some(5.0);
+    weekly(&mut request.accounts[1], 40.0, 30 * HOUR);
     assert_eq!(weights(&policy(), &request), vec![0.0, 100.0]);
 }
 

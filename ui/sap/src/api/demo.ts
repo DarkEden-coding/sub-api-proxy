@@ -139,7 +139,9 @@ function forecastSample(s: FlowSnapshot): UsageForecast {
         history: series(-72, 0, (h) => Math.max(0, w.used_percent + pace * h)), points, source: "pool",
       };
     });
-    return { account: a.id, share_now: share, share_typical: share, windows };
+    const weekly = a.windows.find((w) => w.kind === "weekly");
+    const drain_from = weekly?.reset_at ? iso(Date.parse(weekly.reset_at) - 36 * hour) : null;
+    return { account: a.id, share_now: share, share_typical: share, drain_hours: null, drain_from, windows };
   });
   return {
     now: s.now, horizon_hours: 168, unserved_from: null, accounts,

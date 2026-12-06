@@ -345,6 +345,12 @@ pub struct AccountForecast {
     /// The account's share of pool demand now and over the last day or so (0 to 1).
     pub share_now: f64,
     pub share_typical: f64,
+    /// Hours of taking every new thread the account needs, with margin, to use the
+    /// rest of its weekly allowance at average demand. Routing widens the account's
+    /// drain window to this.
+    pub drain_hours: Option<f64>,
+    /// When the account starts taking every new thread before its weekly reset.
+    pub drain_from: Option<DateTime<Utc>>,
     pub windows: Vec<WindowForecast>,
 }
 

@@ -241,6 +241,10 @@ export interface AccountForecast {
   /** Share of pool demand now and over the last day or so, 0 to 1. */
   share_now: number;
   share_typical: number;
+  /** Hours of taking every new thread the account needs to use the rest of its weekly allowance; routing drains it this long before the reset. */
+  drain_hours: number | null;
+  /** When the account starts taking every new thread before its weekly reset. */
+  drain_from: Timestamp | null;
   windows: WindowForecast[];
 }
 

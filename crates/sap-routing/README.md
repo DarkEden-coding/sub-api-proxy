@@ -54,7 +54,10 @@ full window to go. An unknown weekly reset contributes no urgency. The `stale`
 flag also reports a missing or old five-hour window, without a penalty.
 
 Drain: an eligible account whose weekly reset is within `drain_window_secs` (36
-hours) and has allowance left takes every new thread. With several, the earliest
+hours) and has allowance left takes every new thread. The server's usage forecast
+can widen an account's window through `AccountRuntime::drain_hours`: the hours of
+taking every new thread it needs, at average demand and with a 1.5× margin, to use
+the rest of its weekly allowance. It never narrows it. With several, the earliest
 reset drains first. Its share is its five-hour taper; the remainder is split over
 the other accounts in proportion to their shares, so a draining account hands over
 gradually between 90 and 100 percent of its five-hour window. If nothing is

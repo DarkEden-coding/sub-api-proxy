@@ -88,6 +88,17 @@ fn plan_share(runtime: &AccountRuntime, cfg: &RoutingConfig) -> f64 {
         .map_or(1.0, nonnegative)
 }
 
+/// Seconds before the weekly reset at which an account starts draining: the
+/// configured window, widened by the forecast when the account needs longer to use
+/// what is left.
+fn drain_window(runtime: &AccountRuntime, cfg: &RoutingConfig) -> f64 {
+    let forecast = runtime
+        .drain_hours
+        .filter(|h| h.is_finite())
+        .map_or(0.0, |h| h.max(0.0) * 3600.0);
+    (cfg.drain_window_secs as f64).max(forecast)
+}
+
 /// Share multiplier from the five-hour window: new threads shift away as the window
 /// fills past the taper start, without a hard cutoff before it is exhausted.
 fn five_hour_taper(runtime: &AccountRuntime, now: DateTime<Utc>, cfg: &RoutingConfig) -> f64 {
@@ -165,7 +176,7 @@ pub(crate) fn score(
                 };
                 if let Some(seconds) = seconds {
                     urgency = remaining / seconds.max(cfg.reset_floor_secs.max(1) as f64);
-                    if !elapsed && remaining > 0.0 && seconds <= cfg.drain_window_secs as f64 {
+                    if !elapsed && remaining > 0.0 && seconds <= drain_window(runtime, cfg) {
                         drain_reset = window.reset_at;
                     }
                 }

@@ -83,6 +83,11 @@ pub struct AccountRuntime {
     pub credential_usable: bool,
     /// Revoked or disabled upstream.
     pub revoked: bool,
+    /// From the usage forecast: how many hours before its weekly reset this account
+    /// should start taking every new thread so that none of its weekly allowance is
+    /// left over. The drain window widens to this when it exceeds the configured one.
+    #[serde(default)]
+    pub drain_hours: Option<f64>,
 }
 
 /// A node-owned login for a logical account. Never replicated.
