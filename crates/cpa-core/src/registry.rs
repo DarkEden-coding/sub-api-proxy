@@ -10,6 +10,7 @@
 
 use std::sync::LazyLock;
 
+pub mod codex_extra;
 pub mod devin;
 pub mod dynamic;
 

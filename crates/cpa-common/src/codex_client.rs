@@ -517,7 +517,7 @@ fn catalog_int(model: &Res<'_>, key: &str) -> i64 {
 fn normalize_effort(effort: &str) -> String {
     let effort = effort.trim().go_lower();
     match effort.as_str() {
-        "none" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" => effort,
+        "none" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent" => effort,
         _ => String::new(),
     }
 }

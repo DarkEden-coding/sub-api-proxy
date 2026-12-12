@@ -135,3 +135,31 @@ on each server. Usage statistics and Claude cache telemetry remain enabled on
 both servers. The Mac collector retains post-restart schema v2 records with
 ordered timestamps, TTLs, and hashed sections. Verification used model catalog
 requests and naturally occurring usage records.
+
+## Adding a Codex model before the mirror has it
+
+Add the model under `codex-extra-models` in each server's `config.yaml`. The server
+reloads the file on save, so no rebuild or restart is needed:
+
+```yaml
+codex-extra-models:
+  - slug: gpt-6.4-sol
+    display_name: GPT-6.4-Sol
+    context_window: 500000
+    supported_reasoning_levels: [low, medium, high, xhigh, max, ultra]
+    input_modalities: [text, image]
+    web_search_tool_type: text_and_image
+    # plans: [plus, team, pro]   # the default; add free if the free plan has it
+```
+
+For the provider's own instructions and client settings, paste the model's full entry
+from OpenAI's catalog instead (YAML accepts the JSON as is). Fetch it with a ChatGPT
+login, setting `client_version` to the installed Codex version:
+
+```sh
+curl -s "https://chatgpt.com/backend-api/codex/models?client_version=0.177.1" \
+  -H "Authorization: Bearer $ACCESS_TOKEN" -H "ChatGPT-Account-ID: $ACCOUNT_ID" \
+  -H "originator: codex_cli_rs" | jq '.models[] | select(.slug == "gpt-6.4-sol")'
+```
+
+Remove the entry once the mirror lists the model.

@@ -83,6 +83,13 @@ pub enum OAuthDelivery {
 /// `WriteOAuthCallbackFileForPendingSession`).
 pub type OAuthCallbackSink = Arc<dyn Fn(&OAuthCallback) -> OAuthDelivery + Send + Sync>;
 
+/// Hands the config's `codex-extra-models` client templates to the Codex catalog.
+fn install_codex_extra_templates(config: &Config) {
+    let extra = cpa_core::registry::codex_extra::from_config(config);
+    let templates: Vec<_> = extra.iter().map(|m| m.template.clone()).collect();
+    cpa_common::codex_catalog::set_config_templates(&templates);
+}
+
 impl Runtime {
     // sub-api-proxy: keep installation independent of the application crate.
     pub fn set_sap_hooks(&self, hooks: Arc<dyn crate::sap_hooks::SapHooks>) {
@@ -101,6 +108,7 @@ impl Runtime {
         let cooldown_dir = cooldown_dir(&config, &policy);
         let (enabled, strict) = signature_cache_config(&config);
         cpa_translate::set_antigravity_signature_cache_config(enabled, strict);
+        install_codex_extra_templates(&config);
         let rt = Self {
             // sub-api-proxy: upstream behavior by default.
             sap_hooks: RwLock::default(),
@@ -193,6 +201,7 @@ impl Runtime {
         policy.compat_disable_cooling = crate::scheduler::compat_cooling(&config);
         let (enabled, strict) = signature_cache_config(&config);
         cpa_translate::set_antigravity_signature_cache_config(enabled, strict);
+        install_codex_extra_templates(&config);
         let dir = cooldown_dir(&config, &policy);
         let ws_auth = crate::relay::ws_auth(&config);
         let config = Arc::new(config);

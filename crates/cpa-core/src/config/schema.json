@@ -1543,6 +1543,11 @@
       }
     },
     "config-version": "version",
-    "worker-threads": "int"
+    "worker-threads": "int",
+    "codex-extra-models": {
+      "list": {
+        "map": "opaque"
+      }
+    }
   }
 }

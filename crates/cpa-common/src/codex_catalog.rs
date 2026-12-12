@@ -20,7 +20,17 @@ type Map = BTreeMap<String, GoValue>;
 /// `registry.OpenAIImageModelType`.
 const IMAGE_MODEL_TYPE: &str = "openai-image";
 const FALLBACK_INSTRUCTIONS: &str = "You are Codex, a coding agent. You and the user share one workspace.";
-const LEVELS: [&str; 8] = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+const LEVELS: [&str; 9] = [
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "persistent",
+];
 const LEGACY_LEVELS: [&str; 6] = ["none", "minimal", "low", "medium", "high", "xhigh"];
 
 // --------------------------------------------------------------------------- the store
@@ -31,6 +41,28 @@ struct Store {
 }
 
 static STORE: RwLock<Option<Store>> = RwLock::new(None);
+
+/// Client templates from the config's `codex-extra-models`, with their revision.
+static CONFIG_TEMPLATES: RwLock<(u64, Vec<Map>)> = RwLock::new((0, Vec::new()));
+
+/// Installs the config's Codex catalog entries. They overlay the template of the same
+/// slug (else the catalog default), so an entry may give only the fields that differ.
+pub fn set_config_templates(models: &[serde_json::Map<String, serde_json::Value>]) {
+    let models: Vec<Map> = models
+        .iter()
+        .filter_map(|m| {
+            GoValue::from_json(&serde_json::Value::Object(m.clone()))
+                .into_object()
+                .ok()
+        })
+        .collect();
+    let mut current = CONFIG_TEMPLATES
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if current.1 != models {
+        *current = (current.0 + 1, models);
+    }
+}
 
 fn with_store<T>(f: impl FnOnce(&mut Option<Store>) -> T) -> T {
     let mut store = STORE.write().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -188,8 +220,15 @@ struct Templates {
 }
 
 fn templates() -> Option<Arc<Templates>> {
-    static CACHE: Mutex<Option<(u64, Option<Arc<Templates>>)>> = Mutex::new(None);
-    let (raw, revision) = snapshot();
+    /// The templates for a (catalog, config) revision pair.
+    type Cached = ((u64, u64), Option<Arc<Templates>>);
+    static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
+    let (raw, catalog_revision) = snapshot();
+    let config = CONFIG_TEMPLATES
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let revision = (catalog_revision, config.0);
     let mut cache = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((cached, templates)) = cache.as_ref()
         && *cached == revision
@@ -214,10 +253,10 @@ fn templates() -> Option<Arc<Templates>> {
                 by_slug.insert(slug, model);
             }
         }
-        // Captured from OpenAI with client 0.169.0. Fill the mirror's missing 6.2
-        // templates so clients get the provider's instructions and capabilities.
+        // Captured from OpenAI (6.2 with client 0.169.0, 6.3 with 0.177.1). Fill the
+        // mirror's missing templates so clients get the provider's instructions and capabilities.
         // The remote template wins as soon as the mirror publishes it.
-        let mut supplement = GoValue::parse_f64(include_bytes!("codex_client_models_6_2.json"))?
+        let mut supplement = GoValue::parse_f64(include_bytes!("codex_client_models_supplement.json"))?
             .into_object()
             .ok()?;
         for model in supplement.remove("models")?.into_array().ok()? {
@@ -225,6 +264,12 @@ fn templates() -> Option<Arc<Templates>> {
             by_slug.entry(string(&model, "slug")).or_insert(model);
         }
         let default = default?;
+        for model in config.1 {
+            let slug = string(&model, "slug");
+            let mut entry = by_slug.get(&slug).unwrap_or(&default).clone();
+            entry.extend(model);
+            by_slug.insert(slug, entry);
+        }
         Some(Arc::new(Templates { by_slug, default }))
     });
     *cache = Some((revision, parsed.clone()));

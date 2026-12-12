@@ -5,26 +5,35 @@ use super::*;
 use serde_json::Value;
 
 #[test]
-fn codex_6_2_templates_keep_upstream_capabilities() {
-    let data = include_bytes!("codex_client_models_6_2.json");
+fn codex_supplement_templates_keep_upstream_capabilities() {
+    let data = include_bytes!("codex_client_models_supplement.json");
     assert!(validate(data).is_ok());
     let templates = templates().unwrap();
-    for (slug, context) in [("gpt-6.2-sol", 500_000), ("gpt-6.2-astra", 272_000)] {
+    for (slug, context, client) in [
+        ("gpt-6.2-sol", 500_000, "0.166.0"),
+        ("gpt-6.2-astra", 272_000, "0.166.0"),
+        ("gpt-6.3-astra", 272_000, "0.177.0"),
+    ] {
         let model = &templates.by_slug[slug];
         assert_eq!(int(model, "context_window"), context);
         assert_eq!(int(model, "max_context_window"), 872_000);
-        assert_eq!(string(model, "minimal_client_version"), "0.166.0");
+        assert_eq!(string(model, "minimal_client_version"), client);
         assert!(!string(model, "base_instructions").is_empty());
     }
 }
 
-struct Sol;
+struct Paid;
 
-impl Registry for Sol {
+impl Registry for Paid {
     fn lookup(&self, id: &str, _: Option<&str>) -> Option<ModelFacts> {
-        (id == "gpt-6.2-sol").then(|| ModelFacts {
+        let levels = match id {
+            "gpt-6.2-sol" => r#"{"levels":["low","medium","high","xhigh","max","ultra"]}"#,
+            "gpt-6.3-astra" => r#"{"levels":["low","medium","high","xhigh","max","ultra","persistent"]}"#,
+            _ => return None,
+        };
+        Some(ModelFacts {
             id: id.into(),
-            thinking: serde_json::from_str(r#"{"levels":["low","medium","high","xhigh","max","ultra"]}"#).ok(),
+            thinking: serde_json::from_str(levels).ok(),
             ..Default::default()
         })
     }
@@ -37,20 +46,53 @@ impl Registry for Sol {
 }
 
 #[test]
-fn codex_6_2_reaches_clients_with_reasoning_levels() {
-    let model: Map = GoValue::from_json(&serde_json::json!({"id": "gpt-6.2-sol"}))
-        .into_object()
-        .unwrap();
-    let out = build_response(&[model], &Sol, None, false, "0.169.0");
-    let out: Value = serde_json::from_slice(&marshal_compact(&out)).unwrap();
-    let levels: Vec<_> = out["models"][0]["supported_reasoning_levels"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|l| (l["effort"].as_str().unwrap(), l["description"].as_str().unwrap()))
-        .collect();
-    let efforts: Vec<_> = levels.iter().map(|l| l.0).collect();
-    assert_eq!(efforts, ["low", "medium", "high", "xhigh", "max", "ultra"]);
+fn paid_supplement_reaches_clients_with_reasoning_levels() {
+    for (id, client, want) in [
+        (
+            "gpt-6.2-sol",
+            "0.169.0",
+            &["low", "medium", "high", "xhigh", "max", "ultra"][..],
+        ),
+        (
+            "gpt-6.3-astra",
+            "0.177.1",
+            &["low", "medium", "high", "xhigh", "max", "ultra", "persistent"][..],
+        ),
+    ] {
+        let model: Map = GoValue::from_json(&serde_json::json!({"id": id}))
+            .into_object()
+            .unwrap();
+        let out = build_response(&[model], &Paid, None, false, client);
+        let out: Value = serde_json::from_slice(&marshal_compact(&out)).unwrap();
+        let efforts: Vec<_> = out["models"][0]["supported_reasoning_levels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["effort"].as_str().unwrap())
+            .collect();
+        assert_eq!(efforts, want, "{id}");
+    }
+}
+
+#[test]
+fn config_templates_overlay_the_same_slug() {
+    let entry = |v: Value| v.as_object().unwrap().clone();
+    set_config_templates(&[
+        entry(serde_json::json!({"slug": "gpt-6.3-astra", "display_name": "Configured"})),
+        entry(serde_json::json!({"slug": "gpt-9-new", "context_window": 5})),
+    ]);
+    let templates = templates().unwrap();
+    let astra = &templates.by_slug["gpt-6.3-astra"];
+    assert_eq!(string(astra, "display_name"), "Configured");
+    assert!(!string(astra, "base_instructions").is_empty());
+    let new = &templates.by_slug["gpt-9-new"];
+    assert_eq!(int(new, "context_window"), 5);
+    assert_eq!(
+        string(new, "base_instructions"),
+        string(&templates.default, "base_instructions")
+    );
+    set_config_templates(&[]);
+    assert!(!super::templates().unwrap().by_slug.contains_key("gpt-9-new"));
 }
 
 fn fixture() -> Value {

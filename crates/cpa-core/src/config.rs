@@ -840,6 +840,18 @@ mod tests {
         assert!(validate_config_fields(&doc("worker-thread: 3\n"), true).is_err());
     }
 
+    /// `codex-extra-models` is cliproxy-rs only, like `worker-threads`.
+    #[test]
+    fn codex_extra_models_is_a_known_list() {
+        let doc = |text: &str| serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text).unwrap();
+        validate_config_fields(
+            &doc("config-version: 8\ncodex-extra-models:\n  - {slug: x, supported_reasoning_levels: [low], plans: [pro]}\n"),
+            true,
+        )
+        .unwrap();
+        assert!(validate_config_fields(&doc("codex-extra-models: nope\n"), true).is_err());
+    }
+
     #[test]
     fn legacy_spellings_still_work() {
         let cfg = Config::parse("host: 127.0.0.1\nport: 9000\napi-keys: [' a ', a, '', b]\nauth-dir: /x\n").unwrap();

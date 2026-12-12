@@ -543,8 +543,9 @@ const CODEX_BUILTIN_IMAGES: [(&str, &str); 5] = [
 ];
 
 /// Go `GetCodex*Models`: a plan catalog `WithCodexBuiltins` (`upsertModelInfos`), where
-/// the built-ins replace same-ID models (case-insensitive) and come last.
-fn codex_channel(name: &str) -> Vec<Spec> {
+/// the built-ins replace same-ID models (case-insensitive) and come last. The config's
+/// `codex-extra-models` for this plan replace same-ID models before the built-ins.
+fn codex_channel(cfg: &Config, name: &str) -> Vec<Spec> {
     let builtins = CODEX_BUILTIN_IMAGES.map(|(id, display_name)| Spec {
         id: id.into(),
         object: "model".into(),
@@ -563,12 +564,13 @@ fn codex_channel(name: &str) -> Vec<Spec> {
             !id.is_empty() && !builtins.iter().any(|b| b.id == id)
         })
         .collect();
-    // OpenAI's 0.169.0 catalog lists these paid-plan models before the mirror.
+    // OpenAI's catalog (0.169.0 for 6.2, 0.177.1 for 6.3) lists these paid-plan models
+    // before the mirror.
     // Keep them available across remote refreshes; prefer the mirror once it catches up.
     if matches!(name, "codex-team" | "codex-plus" | "codex-pro") {
         static SUPPLEMENT: std::sync::LazyLock<Vec<ModelInfo>> = std::sync::LazyLock::new(|| {
             let models: Vec<serde_json::Map<String, serde_json::Value>> =
-                serde_json::from_str(include_str!("codex_6_2.json")).expect("valid Codex 6.2 models");
+                serde_json::from_str(include_str!("codex_supplement.json")).expect("valid Codex supplement models");
             models
                 .into_iter()
                 .map(|m| ModelInfo::from_raw(m).expect("valid model"))
@@ -578,6 +580,13 @@ fn codex_channel(name: &str) -> Vec<Spec> {
             if !models.iter().any(|m| m.id.go_eq_fold(&model.id)) {
                 models.push(Spec::from_static(model));
             }
+        }
+    }
+    let plan = name.trim_start_matches("codex-");
+    for extra in super::codex_extra::from_config(cfg).iter() {
+        if extra.plans.iter().any(|p| p == plan) && !builtins.iter().any(|b| b.id.go_eq_fold(&extra.info.id)) {
+            models.retain(|m| !m.id.go_eq_fold(&extra.info.id));
+            models.push(Spec::from_static(&extra.info));
         }
     }
     models.extend(builtins);
@@ -1029,7 +1038,7 @@ pub fn models_for(cfg: &Config, aliases: &HashMap<String, Vec<OAuthAlias>>, c: &
         "claude" => with_config(channel("claude"), "anthropic", "claude", "claude"),
         "codex" if api_key => {
             if configured.is_empty() {
-                let mut models = codex_channel("codex-pro");
+                let mut models = codex_channel(cfg, "codex-pro");
                 for m in &mut models {
                     m.support_configuration_update = false;
                 }
@@ -1045,12 +1054,15 @@ pub fn models_for(cfg: &Config, aliases: &HashMap<String, Vec<OAuthAlias>>, c: &
                 .get("plan_type")
                 .map(|p| p.trim().go_lower())
                 .unwrap_or_default();
-            codex_channel(match plan.as_str() {
-                "plus" => "codex-plus",
-                "team" | "business" | "go" => "codex-team",
-                "free" => "codex-free",
-                _ => "codex-pro",
-            })
+            codex_channel(
+                cfg,
+                match plan.as_str() {
+                    "plus" => "codex-plus",
+                    "team" | "business" | "go" => "codex-team",
+                    "free" => "codex-free",
+                    _ => "codex-pro",
+                },
+            )
         }
         "kimi" | "kimi-ai" | "kimi.ai" | "kimi.com" => channel("kimi"),
         "xai" => with_config(with_xai_builtins(channel("xai")), "xai", "xai", "xai"),
@@ -1621,7 +1633,27 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn codex_6_2_paid_models_follow_exclusions_and_aliases() {
+    fn config_codex_models_join_their_plans_and_replace_same_ids() {
+        let cfg = Config::parse(
+            "codex-extra-models:\n  - {slug: gpt-9-new, context_window: 123000, plans: [plus]}\n  - {slug: gpt-6.2-sol, context_window: 1000}\n",
+        )
+        .unwrap();
+        let info = |plan: &str, id: &str| {
+            let c = file(
+                "codex.json",
+                serde_json::json!({"type":"codex"}),
+                &[("plan_type", plan)],
+            );
+            Registry::build(&cfg, &[c]).info(id, None).map(|m| m.context_length)
+        };
+        assert_eq!(info("plus", "gpt-9-new"), Some(123_000));
+        assert_eq!(info("pro", "gpt-9-new"), None);
+        assert_eq!(info("pro", "gpt-6.2-sol"), Some(1000));
+        assert_eq!(info("free", "gpt-6.2-sol"), None);
+    }
+
+    #[test]
+    fn codex_paid_supplement_follows_exclusions_and_aliases() {
         let cfg = Config::parse("oauth:\n  excluded-models:\n    codex: [gpt-6.2-astra]\n  model-alias:\n    codex:\n      - {name: gpt-6.2-sol, alias: sol-new, fork: true}\n").unwrap();
         for plan in ["plus", "team", "pro"] {
             let c = file(
@@ -1637,11 +1669,22 @@ mod tests {
             assert_eq!(r.responses_web_search("gpt-6.2-sol"), Some(true));
             assert!(r.client_supports("codex.json", "sol-new"));
             assert!(r.info("gpt-6.2-astra", None).is_none());
+            let astra = r.info("gpt-6.3-astra", None).unwrap();
+            assert_eq!(astra.context_length, 272_000);
+            assert!(
+                astra
+                    .thinking
+                    .as_ref()
+                    .unwrap()
+                    .levels
+                    .iter()
+                    .any(|l| l == "persistent")
+            );
         }
         assert!(
-            codex_channel("codex-free")
+            codex_channel(&Config::default(), "codex-free")
                 .iter()
-                .all(|m| !m.id.starts_with("gpt-6.2-"))
+                .all(|m| !m.id.starts_with("gpt-6.2-") && !m.id.starts_with("gpt-6.3-"))
         );
     }
 

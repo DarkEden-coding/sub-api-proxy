@@ -109,6 +109,7 @@ put("oauth.providers.codex.chatgpt-keep-alive", "bool")
 put("observability.usage.claude-cache-telemetry", "bool")
 put("routing.cooldown.max-trusted-cooldown", "string")
 schema["fields"]["worker-threads"] = "int"
+schema["fields"]["codex-extra-models"] = {"list": {"map": "opaque"}}
 schema["fields"].pop("home", None)
 Path(__file__).with_name("schema.json").write_text(json.dumps(schema, indent=2) + "\n")
 print(f"Generated schema from {revision}")
